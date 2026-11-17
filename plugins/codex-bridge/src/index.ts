@@ -20,10 +20,8 @@ import { dirname, join } from 'node:path';
 import {
   MAX_REQUEST_BYTES,
   bearerToken,
-  codeModeToolArguments,
   isRecent,
   normalizeConfig,
-  publicToolSchemas,
   selectAgent,
 } from './logic.js';
 import {
@@ -36,9 +34,10 @@ import {
 } from './runs.js';
 import type { AssistantStreamFrame } from './streams.js';
 import { ToolTurns } from './tool-turns.js';
+import { bridgeToolSchemas, executeBridgeTool } from './tool-execution.js';
 
 export const name = 'codex-bridge';
-export const inject = ['agents', 'agentPresets', 'tools', 'skills', 'settings', 'webServer', 'workspaceRegistry'];
+export const inject = ['agents', 'agentPresets', 'tools', 'systemPrompt', 'skills', 'settings', 'webServer', 'workspaceRegistry'];
 
 interface Settings {
   enabled?: boolean;
@@ -391,42 +390,14 @@ export function apply(ctx: Context, entryConfig: Config): void {
       return runs.readMessages(agent, cursor, limit);
     }
     const options = { scope: agent, cwd: cwdOf(agent) };
-    const schemas = ctx.tools.schemas(agent);
-    if (method === 'tools.list') return { tools: publicToolSchemas(schemas) };
+    if (method === 'tools.list') return { tools: await bridgeToolSchemas(ctx, agent, AbortSignal.timeout(30_000)) };
     if (method === 'tools.call') {
       if (typeof params.name !== 'string' || params.name.length === 0) throw new Error('tools.call 缺少工具名');
       const toolName = params.name;
-      const target = schemas.find((schema) => schema.name === toolName && schema.name !== 'run_code');
-      if (target === undefined) throw new Error(`Harness 工具不存在或当前会话不可用：${toolName}`);
-      const callId = `codex-${randomUUID()}` as Parameters<typeof ctx.tools.execute>[0]['callId'];
-      const runCode = schemas.find((schema) => schema.name === 'run_code');
-      return toolTurns.execute(agent, toolName, async (signal) => {
-        if (runCode === undefined) {
-          return ctx.agents.withInitiator(agent, () => ctx.tools.execute({
-            callId,
-            name: toolName,
-            arguments: params.arguments ?? {},
-            agent,
-            signal,
-          }));
-        }
-        // rootCallId is public on both code-mode and PTC executions. Child id
-        // spelling is not a contract (:code: became :ptc: in DSH 0.1.5).
-        const pending: { name: string; result?: unknown } = { name: toolName };
-        nestedResults.set(String(callId), pending);
-        try {
-          const outer = await ctx.agents.withInitiator(agent, () => ctx.tools.execute({
-            callId,
-            name: 'run_code',
-            arguments: codeModeToolArguments(toolName, params.arguments ?? {}, runCode),
-            agent,
-            signal,
-          }));
-          return pending.result ?? outer;
-        } finally {
-          nestedResults.delete(String(callId));
-        }
-      }, AbortSignal.timeout(60 * 60_000));
+      const callId = `codex-${randomUUID()}`;
+      return toolTurns.execute(agent, toolName, signal => executeBridgeTool(ctx, agent, {
+        callId, name: toolName, arguments: params.arguments ?? {}, signal,
+      }, nestedResults), AbortSignal.timeout(60 * 60_000));
     }
     if (method === 'skills.list') {
       const snapshot = await ctx.skills.snapshot(options);

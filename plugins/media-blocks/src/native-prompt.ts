@@ -84,7 +84,7 @@ export function installNativePromptBridge(controller: NativeController, deps: Na
     let originalError: unknown;
     try { return await state.original.call(receiver, request, signal); }
     catch (error) {
-      if (!imageUnsupported(error) || !request.content.some((part) => part.type === 'image')) throw error;
+      if (!imageUnsupported(error)) throw error;
       originalError = error;
     }
     signal.throwIfAborted();
@@ -98,8 +98,13 @@ export function installNativePromptBridge(controller: NativeController, deps: Na
       const attachment = deps.files.resolve(agent, part.receiptId);
       if (attachment === undefined) throw attachmentError('文件尚未上传到当前会话。', 'FILE_NOT_STAGED');
       receipts.add(part.receiptId);
-      return { type: 'file', attachment };
+      // New DSH receipts are discriminated image/file admission parts; older
+      // runtimes returned a bare file reference. Preserve either contract.
+      const staged = attachment as { type?: unknown; attachment?: unknown };
+      return (staged.type === 'image' || staged.type === 'file') && staged.attachment !== undefined
+        ? attachment : { type: 'file', attachment };
     });
+    if (!parts.some(part => (part as { type?: string }).type === 'image')) throw originalError;
     let admitted: readonly unknown[];
     try { admitted = await deps.admit(parts); }
     catch (error) {

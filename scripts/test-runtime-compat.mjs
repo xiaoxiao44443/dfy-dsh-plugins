@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { resolve, join, dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { executeBridgeTool } from '../plugins/codex-bridge/lib/tool-execution.js';
 import { ToolTurns } from '../plugins/codex-bridge/lib/tool-turns.js';
 import { installNativePromptBridge } from '../plugins/media-blocks/lib/native-prompt.js';
 
@@ -20,17 +21,17 @@ const { ApprovalService } = await sdk('dsh-user-approval');
 const { ToolRuntime } = await sdk('dsh-tools');
 
 const ctx = new Context();
-new SessionStore(ctx);
-new AgentRegistry(ctx);
-new SessionProjectionRegistry(ctx);
+await ctx.plugin(SessionStore);
+await ctx.plugin(SessionProjectionRegistry);
+await ctx.plugin(AgentRegistry);
 ctx.provide('llm', { prepareCall() { throw new Error('Integration test must never invoke a model'); } });
-ctx.provide('systemPrompt', {
-  variable() {}, context() {}, tools() {},
-  async assemble() { return { contexts: [], sections: [], variables: {}, tools: [] }; },
-});
-new ToolRuntime(ctx, { mode: 'native' });
-new AgentLoop(ctx, { agents: [], maxParallelToolCalls: 1 });
-new ApprovalService(ctx, { policy: 'ask' });
+await ctx.plugin((await sdk('dsh-system-prompt')).default);
+await ctx.plugin(ToolRuntime);
+let executor;
+if (typeof ctx.tools.setExecutor === 'function') executor = await ctx.plugin(await sdk('dsh-tool-executor-native'));
+// Service.init now registers the factory asynchronously; await its lifecycle.
+await ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 1 });
+await ctx.plugin(ApprovalService, { policy: 'ask' });
 const turns = new ToolTurns(ctx);
 const handle = await ctx.agents.create({ sessionId: 'session-compat-fixture', agentOptions: { provider: 'fixture', model: 'fixture' } });
 const agent = handle.agent;
@@ -99,12 +100,70 @@ try {
   });
   ctx.on('tools/pre-execute', async (execution, next) => execution.name === 'integration_fixture' ? { kind: 'ask', reason: 'fixture permission' } : next());
   answer = 'allowed-once';
-  const toolCall = id => turns.execute(agent, 'integration_fixture', signal => ctx.agents.withInitiator(agent, () => ctx.tools.execute({ agent, callId: id, name: 'integration_fixture', arguments: {}, signal })), AbortSignal.timeout(5000));
+  const toolCall = id => turns.execute(agent, 'integration_fixture', signal => executeBridgeTool(ctx, agent, { callId: id, name: 'integration_fixture', arguments: {}, signal }, new Map()), AbortSignal.timeout(5000));
   assert.equal((await toolCall('fixture-allow')).isError, false);
   answer = 'rejected';
   assert.equal((await toolCall('fixture-deny')).isError, true);
   assert.equal(toolBodies, 1);
   console.log('PASS actual ToolRuntime: original pre-execute policy and approval gate control body execution');
+
+  if (executor) {
+    await agent.whenIdle();
+    await executor.dispose();
+    // Only the program engine is a fixture. The scoped executor, admission,
+    // PTC child dispatch, policy/approval and structured results are upstream.
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    let format = 'function-body';
+    let failAfterChild = false;
+    const runtime = {
+      language: 'typescript', retainsState: false,
+      get programFormat() { return format; },
+      executionInstructions: 'Fixture execution',
+      timeout: { defaultMs: 5000, maxMs: 5000 },
+      resolve: request => ({ ...request, cwd: process.cwd(), timeoutMs: 5000 }),
+      async run(spec) {
+        assert.equal(spec.program.startsWith('return '), format === 'function-body');
+        try {
+          const code = format === 'function-body' ? spec.program : 'return ' + spec.program;
+          const value = await new AsyncFunction(...spec.bindings.map(b => b.global), code)(...spec.bindings.map(b => b.functions));
+          if (failAfterChild) throw new Error('program failed after child completed');
+          return { value, logs: [] };
+        } catch (error) { return { logs: [], error: { kind: 'exception', message: String(error) } }; }
+      },
+      async release() {},
+    };
+    ctx.provide('workingDirectory', { ensure: async () => process.cwd() });
+    ctx.provide('ptcRuntime', runtime);
+    executor = await ctx.plugin(await sdk('dsh-tool-executor-ptc'));
+    const nested = new Map();
+    const stop = ctx.on('tools/result', (execution, result) => {
+      const pending = nested.get(String(execution.rootCallId));
+      if (pending && execution.callId !== execution.rootCallId && execution.name === pending.name) pending.result = result;
+    });
+    const call = id => turns.execute(agent, 'integration_fixture', signal => executeBridgeTool(ctx, agent, {
+      callId: id, name: 'integration_fixture', arguments: {}, signal,
+    }, nested), AbortSignal.timeout(5000));
+    answer = 'allowed-once';
+    for (format of ['function-body', 'script', 'repl']) {
+      const before = toolBodies;
+      const result = await call('ptc-' + format);
+      assert.equal(result.isError, false, JSON.stringify(result));
+      assert.equal(result.value, before + 1);
+    }
+    failAfterChild = true;
+    assert.equal((await call('ptc-late-error')).isError, true);
+    failAfterChild = false;
+    answer = 'rejected';
+    const beforeDenied = toolBodies;
+    assert.equal((await call('ptc-denied')).isError, true);
+    assert.equal(toolBodies, beforeDenied);
+    assert.equal(nested.size, 0);
+    stop();
+    await agent.whenIdle();
+    await executor.dispose();
+    executor = await ctx.plugin(await sdk('dsh-tool-executor-native'));
+    console.log('PASS actual PTC executor: selected transport, function/script/REPL syntax, child result and denial');
+  }
 
   // Cordis rebinding creates caller proxies; verify install/cleanup against them.
   const callerContexts = [];
@@ -129,8 +188,10 @@ try {
 
   const { SessionCommandController } = await import(pathToFileURL(join(dirname(runtimeRequire.resolve('@deepseek-ai/dsh-api-session-controller/package.json')), 'lib/types/commands.js')).href);
   const inbox = { nextTurn: [], nextStep: [] };
-  const receiver = { id: 'session-upload-fixture', inbox, session: { snapshotEvents: () => [] }, followup: message => inbox.nextTurn.push(message) };
+  const uploadEvents = [];
+  const receiver = { id: 'session-upload-fixture', inbox, session: { get seq() { return uploadEvents.length; }, inheritedEventCount: 0, snapshotEvents: (offset = 0) => uploadEvents.slice(offset) }, followup: message => { inbox.nextTurn.push(message); uploadEvents.push({ type: 'agent/inbox/spliced', seq: uploadEvents.length, data: { inserted: [message] } }); } };
   const selection = { provider: 'fixture', model: 'text-only' };
+  receiver.model = { current: () => selection };
   const agentController = { resolveAgent: async () => ({ agent: receiver }), selectionFor: () => ({ current: selection }), serializeImageAdmission: (_agent, run) => run() };
   const imageRef = { attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', bytes: 1, width: 1, height: 1 };
   const fileRef = { attachmentId: 'file-fixture', name: 'notes.txt', bytes: 1 };
@@ -165,6 +226,21 @@ try {
   await Promise.all(sources.map((principal, i) => ctx.extend({ invocation: { peer: { principal } } }).uploadFixtureController.prompt(
     { ...prompt, requestId: 'scoped-upload-' + i }, new AbortController().signal)));
   assert.deepEqual(inbox.nextTurn.slice(1).map(message => message.source.principal), sources);
+  if (typeof ctx.tools.setExecutor === 'function') {
+    files.resolve = (_agent, id) => id === 'own-file' ? {type:'file',attachment:fileRef}
+      : id === 'own-image' ? {type:'image',attachment:imageRef} : undefined;
+    const staged = {...prompt,requestId:'staged-image',content:[
+      {type:'file',receiptId:'own-image'}, {type:'file',receiptId:'own-file'}
+    ]};
+    await native.prompt(staged, new AbortController().signal);
+    const message = inbox.nextTurn.at(-1);
+    assert.deepEqual(message.content.map(part=>part.type), ['plugin:dfy-media','file']);
+    assert.deepEqual(message.content[1].attachment,fileRef);
+    const count = inbox.nextTurn.length;
+    await native.prompt(staged, new AbortController().signal);
+    assert.equal(inbox.nextTurn.length,count);
+    console.log('PASS official SessionController: staged image/file receipts and durable retry deduplication');
+  }
   removeNative();
   console.log('PASS official SessionController: image fallback, mixed files, idempotency, timezone and concurrent caller identities');
 } finally {

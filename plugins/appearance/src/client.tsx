@@ -272,6 +272,9 @@ function installFileLinkContextMenu(ctx: ClientCtx): () => void {
   const service = ctx.desktopContextMenu
     ?? ctx.get?.('desktopContextMenu') as DesktopContextMenuService | undefined;
   if (service === undefined || typeof service.register !== 'function') return () => {};
+  // Modern DSH captures file/workspace targets and owns these actions.
+  // Check at gesture time as the official service may be hot-loaded later.
+  const legacyMenu = () => ctx.get?.('contextMenus') === undefined;
   const disposers = [service.register({
     id: 'appearance.open-file',
     label: '打开文件',
@@ -280,7 +283,7 @@ function installFileLinkContextMenu(ctx: ClientCtx): () => void {
     icon: 'external-link',
     group: 'appearance-file-links',
     order: 0,
-    when: (context) => fileLinkButton(context.target) !== null,
+    when: (context) => legacyMenu() && fileLinkButton(context.target) !== null,
     enabled: (context) => fileLinkButton(context.target)?.disabled !== true,
     onSelect: (context) => { fileLinkButton(context.target)?.click(); },
   }), service.register({
@@ -289,7 +292,7 @@ function installFileLinkContextMenu(ctx: ClientCtx): () => void {
     icon: 'folder',
     group: 'appearance-file-links',
     order: 10,
-    when: (context) => resolvedFilePath(ctx, context.target).length > 0,
+    when: (context) => legacyMenu() && resolvedFilePath(ctx, context.target).length > 0,
     enabled: (context) => fileLinkButton(context.target)?.disabled !== true,
     onSelect: async (context) => { await revealFile(resolvedFilePath(ctx, context.target)); },
   }), service.register({
@@ -298,7 +301,7 @@ function installFileLinkContextMenu(ctx: ClientCtx): () => void {
     icon: 'folder',
     group: 'appearance-file-links',
     order: 20,
-    when: (context) => workspacePathForTarget(ctx, context.target).length > 0,
+    when: (context) => legacyMenu() && workspacePathForTarget(ctx, context.target).length > 0,
     enabled: (context) => workspacePathForTarget(ctx, context.target).length > 0,
     onSelect: async (context) => {
       const path = workspacePathForTarget(ctx, context.target);

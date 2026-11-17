@@ -100,3 +100,20 @@ test('fallback retains the authenticated caller and never records the implicit o
     assert.deepEqual(f.deliveries[0][1].source.principal, principal.kind === 'owner' ? undefined : principal);
   }
 });
+
+test('typed upload receipts preserve images and files without double wrapping', async () => {
+  const f = fixture();
+  const file = { type: 'file', attachment: { name: 'notes.txt', attachmentId: 'file', bytes: 1 } };
+  f.deps.files.resolve = (_agent, id) => id === 'image-receipt' ? { type: 'image', attachment } : id === 'file-receipt' ? file : undefined;
+  f.controller.prompt = async () => { throw unsupported; };
+  installNativePromptBridge(f.controller, f.deps);
+  await f.controller.prompt({ ...f.request, content: [
+    { type: 'file', receiptId: 'image-receipt' }, { type: 'file', receiptId: 'file-receipt' },
+  ] }, signal());
+  assert.equal(f.deliveries.length, 1);
+  const content = f.deliveries[0][1].content;
+  assert.equal(content[0].type, 'plugin:dfy-media');
+  assert.deepEqual(content[0].resource.attachment, attachment);
+  assert.deepEqual(content[1], file);
+  assert.deepEqual(f.bindings[0].receipts, ['image-receipt', 'file-receipt']);
+});

@@ -50,6 +50,7 @@ export function codeModeToolArguments(
   toolName: string,
   toolArguments: unknown,
   runCodeSchema: ToolSchemaLike,
+  programFormat = 'function-body',
 ): { code: string; description: string } {
   const language = /python/i.test(runCodeSchema.description ?? '') ? 'python' : 'typescript';
   const name = JSON.stringify(toolName);
@@ -59,7 +60,7 @@ export function codeModeToolArguments(
     ? `__import__("json").loads(${JSON.stringify(serialized)})`
     : serialized;
   return {
-    code: `return await tools[${name}](${literal});`,
+    code: `${programFormat === 'function-body' ? 'return ' : ''}await tools[${name}](${literal});`,
     description: `Run ${toolName} for Codex`,
   };
 }

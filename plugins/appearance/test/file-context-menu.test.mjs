@@ -51,7 +51,7 @@ class FileButton {
   click() { this.clicks += 1; }
 }
 
-function fileMenu(path, { cwd, artifacts = [], visualizationContainer = false, recognized = true, ...buttonOptions } = {}) {
+function fileMenu(path, { cwd, artifacts = [], visualizationContainer = false, recognized = true, nativeMenus = false, ...buttonOptions } = {}) {
   const body = {
     parentElement: null,
     matches: () => false,
@@ -79,7 +79,7 @@ function fileMenu(path, { cwd, artifacts = [], visualizationContainer = false, r
   });
   const contributions = [];
   const ctx = {
-    get: (name) => name === 'sessions' ? {
+    get: (name) => name === 'contextMenus' && nativeMenus ? {} : name === 'sessions' ? {
       list: { getSnapshot: () => ({ current: 'session', byId: { session: { cwd } } }) },
     } : undefined,
     desktopContextMenu: { register: (contribution) => {
@@ -95,8 +95,14 @@ function fileMenu(path, { cwd, artifacts = [], visualizationContainer = false, r
   const open = contributions.find((entry) => entry.id === 'appearance.open-file');
   assert.ok(open);
   assert.equal(open.when(context), recognized);
-  return { open, context, button };
+  return { open, context, button, contributions };
 }
+
+test('official menus own file actions when available', () => {
+  const { contributions, context } = fileMenu('E:\\workspace\\page.html', { nativeMenus: true, recognized: false });
+  assert.ok(contributions.length > 0);
+  for (const entry of contributions) assert.equal(entry.when(context), false);
+});
 
 test('ordinary HTML file links expose the original local file URL for browser menus', () => {
   const cases = [
