@@ -18,6 +18,8 @@ test('bridge preserves structured results across legacy and PTC child call ids',
   let cleanup;
   let childSpelling = 'code';
   const agent = { id: 'session-fixture', status: 'idle', inbox: { nextTurn: [], nextStep: [] },
+    options: { provider: 'initial', model: 'old' },
+    model: { current: () => ({ provider: 'selected', model: 'new' }) },
     session: { header: { createdAt: 1, cwd: root }, snapshotEvents: () => [...log], get seq() { return log.length; } },
     whenIdle: () => idle,
     followup(message) {
@@ -51,7 +53,7 @@ test('bridge preserves structured results across legacy and PTC child call ids',
       },
     },
     settings: { configure: () => () => {} },
-    root: { get: () => ({ await: () => new Promise(() => {}) }) },
+    get: name => name === 'loader' ? { await: () => new Promise(() => {}) } : undefined,
     webServer: { register() {} },
     effect: (setup) => { cleanup = setup(); },
   };
@@ -71,6 +73,13 @@ test('bridge preserves structured results across legacy and PTC child call ids',
     try { endpoint = JSON.parse(await readFile(discovery, 'utf8')); break; } catch { await setTimeout(10); }
   }
   assert.ok(endpoint, 'bridge should publish its temporary endpoint');
+  const listing = await fetch(`${endpoint.origin}/v1/rpc`, {
+    method: 'POST', headers: { authorization: `Bearer ${endpoint.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ method: 'sessions.list', params: {} }),
+  });
+  const [session] = (await listing.json()).result.sessions;
+  assert.equal(session.provider, 'selected');
+  assert.equal(session.model, 'new');
   for (const spelling of ['code', 'ptc', 'future-child-format']) {
     childSpelling = spelling;
     const response = await fetch(`${endpoint.origin}/v1/rpc`, {

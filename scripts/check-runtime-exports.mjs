@@ -58,9 +58,6 @@ for (const file of readdirSync(assets).filter((name) => name.endsWith('.js'))) {
     if (exports?.size) bundled.set(name, exports);
   }
 }
-if (!bundled.has('@deepseek-ai/dsh-client-ui-primitives')) {
-  throw new Error('Cannot identify the actual frontend module exports; update the audit parser for this build.');
-}
 
 function runtimeEntry(specifier) {
   const parts = specifier.split('/');
@@ -102,6 +99,15 @@ function moduleExports(file) {
     else if (ts.isVariableStatement(node)) for (const decl of node.declarationList.declarations) names.add(propertyName(decl.name));
   }
   return names;
+}
+
+// DSH 0.3 ships primitives as a standalone client module. Its package root
+// is the host entry, while the web loader aliases bare names to /client.
+const primitives = '@deepseek-ai/dsh-client-ui-primitives';
+if (!bundled.has(primitives)) {
+  const names = moduleExports(runtimeEntry(primitives + '/client'));
+  if (!names.has('Switch')) throw new Error('Cannot identify the frontend primitives exports.');
+  bundled.set(primitives, names);
 }
 
 let failures = 0;

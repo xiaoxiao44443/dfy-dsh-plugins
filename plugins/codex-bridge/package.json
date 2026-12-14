@@ -1,6 +1,6 @@
 {
   "name": "@dfy-plugins/dsh-codex-bridge",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "让 Codex 通过本机 MCP 使用 DeepSeek Harness 的活动会话、工具和 Skills。",
   "type": "module",
   "main": "lib/index.js",

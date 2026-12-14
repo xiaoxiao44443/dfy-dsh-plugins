@@ -1,6 +1,6 @@
 {
   "name": "@dfy-plugins/resource-core",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Versioned resource references and provider registry shared by DFY DSH plugins.",
   "type": "module",
   "main": "lib/index.js",

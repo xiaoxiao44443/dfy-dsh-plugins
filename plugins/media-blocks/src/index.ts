@@ -5,7 +5,7 @@ import {
   type ImageAttachmentRef,
   type ImageMediaType,
 } from '@deepseek-ai/dsh-attachment';
-import type {} from '@deepseek-ai/dsh-agent';
+import type { Agent } from '@deepseek-ai/dsh-agent';
 import {
   createUserMessage,
   freezeMessage,
@@ -233,9 +233,18 @@ function hasMediaBlock(content: readonly ContentBlock[]): boolean {
 export function mediaAdapterOptions(options: GenerateOptions, ctx: Pick<Context, 'agents' | 'get'>): GenerateOptions {
   if (!isAgentLoopRequest(options) || !options.tools?.some((tool) => tool.name === 'run_code')) return options;
   const agent = ctx.agents.currentInitiator();
-  const tools = ctx.get('tools') as { schemas?: (scope: unknown) => GenerateOptions['tools'] } | undefined;
-  if (agent === undefined || typeof tools?.schemas !== 'function') return options;
-  return { ...options, tools: tools.schemas(agent) };
+  if (agent === undefined) return options;
+  const tools = ctx.get('tools') as {
+    schemas?(scope: Agent): GenerateOptions['tools'];
+    selectRoot?(scope: Agent): { bindings?(scope: Agent): NonNullable<GenerateOptions['tools']> };
+  } | undefined;
+  if (tools?.schemas) return { ...options, tools: tools.schemas(agent) };
+  // DSH 0.3 keeps PTC children in the selected registry. Keep the wire
+  // declarations intact and give the adapters only the scoped schemas.
+  const bindings = tools?.selectRoot?.(agent).bindings?.(agent);
+  if (!bindings?.length) return options;
+  const children = bindings.map(({ name, description, parameters }) => ({ name, description, parameters }));
+  return { ...options, tools: [...options.tools, ...children] };
 }
 
 export function transformMediaContent(

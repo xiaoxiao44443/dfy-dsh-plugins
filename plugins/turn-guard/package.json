@@ -1,6 +1,6 @@
 {
   "name": "@dfy-plugins/dsh-turn-guard",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "为单轮任务提供收敛提醒、重复调用检测和可配置的硬停止预算。",
   "type": "module",
   "main": "lib/index.js",

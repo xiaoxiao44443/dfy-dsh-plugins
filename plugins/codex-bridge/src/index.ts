@@ -113,13 +113,20 @@ function cwdOf(agent: Agent): string | undefined {
   return agent.session.header.cwd;
 }
 
+/** A session's saved model selection takes precedence over its initial route. */
+function currentRoute(agent: Agent) {
+  const live = agent as Agent & { model?: { current(): { provider: string; model: string } | undefined } };
+  return live.model?.current() ?? agent.options;
+}
+
 function agentView(agent: Agent, activeAt: number | undefined): Record<string, unknown> {
+  const route = currentRoute(agent);
   return {
     id: String(agent.id),
     cwd: cwdOf(agent),
     status: agent.status,
-    provider: agent.options.provider,
-    model: agent.options.model,
+    provider: route.provider,
+    model: route.model,
     maxTokens: agent.options.maxTokens,
     agentPreset: agent.session.header.agentPreset,
     activeAt,
@@ -265,8 +272,9 @@ export function apply(ctx: Context, entryConfig: Config): void {
       workspace ??= await ctx.workspaceRegistry.create(requestedOrInheritedCwd);
       const cwd = workspace.path;
 
-      const provider = optionalString(params.provider) ?? template?.options.provider;
-      const model = optionalString(params.model) ?? template?.options.model;
+      const route = template && currentRoute(template);
+      const provider = optionalString(params.provider) ?? route?.provider;
+      const model = optionalString(params.model) ?? route?.model;
       const maxTokens = optionalPositiveInteger(params.maxTokens, 'maxTokens') ?? template?.options.maxTokens;
       if (provider === undefined || model === undefined) {
         throw new Error('无法确定新会话的模型路由；请同时提供 provider 和 model，或先打开一个 Harness 会话用于继承。');

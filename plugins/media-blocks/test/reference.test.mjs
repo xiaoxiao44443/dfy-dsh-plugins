@@ -43,6 +43,17 @@ test('PTC media adapters see only the initiating agent catalog without changing 
   const adapted = mediaAdapterOptions(wire, ctx);
   assert.ok(adapted.tools.some(tool => tool.name === 'dfy_vision_analyze'));
   assert.deepEqual(wire.tools, [{ name: 'run_code' }]);
+  const registry = { selectRoot(scope) {
+    assert.equal(scope, agent);
+    return { bindings(viewer) {
+      assert.equal(viewer, agent);
+      return [{ name: 'generate_image', description: 'image', parameters: {}, execute() {} }];
+    } };
+  } };
+  const current = mediaAdapterOptions(wire, { ...ctx, get: () => registry });
+  assert.deepEqual(current.tools, [{ name: 'run_code' }, { name: 'generate_image', description: 'image', parameters: {} }]);
+  assert.deepEqual(wire.tools, [{ name: 'run_code' }]);
+  assert.equal(mediaAdapterOptions(wire, { ...ctx, get: () => ({}) }), wire);
   const oneShot = { ...wire, purpose: 'vision' };
   assert.equal(mediaAdapterOptions(oneShot, ctx), oneShot);
   const restricted = mediaAdapterOptions(wire, { ...ctx, get: () => ({ schemas: () => [{ name: 'run_code' }] }) });

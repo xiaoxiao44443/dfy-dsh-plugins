@@ -9,7 +9,7 @@ function fixture() {
   apply({
     on: (name, callback) => listeners.set(name, callback),
     settings: { configure: () => () => {} },
-    effect: setup => setup(), root: { get: () => ({ await: () => new Promise(() => {}) }) },
+    effect: setup => setup(), get: name => name === 'loader' ? { await: () => new Promise(() => {}) } : undefined,
   }, Object.fromEntries(Object.entries(config).map(([key, value]) => [key, { get: () => value }])));
   return { agent, listeners, preStep: listeners.get('agent/pre-step') };
 }

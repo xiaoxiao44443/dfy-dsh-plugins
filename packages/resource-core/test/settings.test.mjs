@@ -3,7 +3,24 @@ import test from 'node:test';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { importLegacySettings, legacySettingsPatch } from '../lib/settings.js';
+import { configureSettings, importLegacySettings, legacySettingsPatch } from '../lib/settings.js';
+
+test('settings migration uses the injected context and stops when the plugin unloads', async () => {
+  const loader = Promise.withResolvers();
+  const cleanups = [];
+  const calls = [];
+  configureSettings({
+    get root() { throw new Error('Cordis root requires injection'); },
+    get(name) { calls.push(name); if (name === 'loader') return { await: () => loader.promise }; },
+    effect(setup) { cleanups.push(setup()); },
+    settings: { configure: () => () => {} },
+  }, 'fixture', 'legacy');
+  assert.deepEqual(calls, ['loader']);
+  for (const cleanup of cleanups.reverse()) cleanup();
+  loader.resolve();
+  await loader.promise;
+  assert.deepEqual(calls, ['loader']);
+});
 
 test('legacy settings import never overwrites profile overrides or unknown fields', () => {
   assert.deepEqual(legacySettingsPatch({ size: 19, enabled: true, unknown: 1 }, { size: 16 }, { size: 14, enabled: false }), { enabled: true });

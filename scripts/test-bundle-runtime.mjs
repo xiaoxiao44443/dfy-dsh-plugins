@@ -99,7 +99,7 @@ try {
           assert.equal(readFileSync(${JSON.stringify(dataPath)}, 'utf8'), 'preserved wallpaper data');
           console.log('PASS real DSH bundle boot: eight unique entries, per-entry live switches, whole-bundle restart and preserved settings');
           clearTimeout(watchdog);
-          await ctx.root.fiber.dispose();
+          await (ctx[Symbol.for('cordis.root')] ?? ctx.root).fiber.dispose();
           process.exit(0);
         } catch (error) { console.error(error); clearTimeout(watchdog); process.exit(1); }
       })));

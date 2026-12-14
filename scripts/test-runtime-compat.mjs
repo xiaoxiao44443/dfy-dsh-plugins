@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { resolve, join, dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { executeBridgeTool } from '../plugins/codex-bridge/lib/tool-execution.js';
+import { bridgeToolSchemas, executeBridgeTool } from '../plugins/codex-bridge/lib/tool-execution.js';
 import { ToolTurns } from '../plugins/codex-bridge/lib/tool-turns.js';
 import { installNativePromptBridge } from '../plugins/media-blocks/lib/native-prompt.js';
 
@@ -13,7 +13,9 @@ if (!runtime) throw new Error('Usage: node scripts/test-runtime-compat.mjs <DSH 
 const runtimeRequire = createRequire(createRequire(join(runtime, 'package.json')).resolve('@deepseek-ai/dsh/package.json'));
 const sdk = (name) => import(pathToFileURL(runtimeRequire.resolve(`@deepseek-ai/${name}`)).href);
 const { Context, Service } = await sdk('cordis');
-const { SessionStore, Session } = await sdk('dsh-session');
+const session = await sdk('dsh-session');
+const splitStore = session.SessionStore === undefined;
+const { SessionStore, Session } = splitStore ? await sdk('dsh-session-store') : session;
 const { AgentRegistry } = await sdk('dsh-agent');
 const { SessionProjectionRegistry } = await sdk('dsh-session-projection');
 const { AgentLoop } = await sdk('dsh-agent-loop');
@@ -21,6 +23,7 @@ const { ApprovalService } = await sdk('dsh-user-approval');
 const { ToolRuntime } = await sdk('dsh-tools');
 
 const ctx = new Context();
+if (splitStore) await ctx.plugin((await sdk('dsh-session-data-persisted')).default);
 await ctx.plugin(SessionStore);
 await ctx.plugin(SessionProjectionRegistry);
 await ctx.plugin(AgentRegistry);
@@ -28,7 +31,9 @@ ctx.provide('llm', { prepareCall() { throw new Error('Integration test must neve
 await ctx.plugin((await sdk('dsh-system-prompt')).default);
 await ctx.plugin(ToolRuntime);
 let executor;
-if (typeof ctx.tools.setExecutor === 'function') executor = await ctx.plugin(await sdk('dsh-tool-executor-native'));
+const registry = typeof ctx.tools.setRoot === 'function';
+const backend = mode => sdk('dsh-tool-' + (registry ? 'registry-' : 'executor-') + mode);
+if (registry || typeof ctx.tools.setExecutor === 'function') executor = await ctx.plugin(await backend('native'));
 // Service.init now registers the factory asynchronously; await its lifecycle.
 await ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 1 });
 await ctx.plugin(ApprovalService, { policy: 'ask' });
@@ -89,7 +94,9 @@ try {
   const lastDecision = agent.session.snapshotEvents().filter(e => e.type === 'approval/decided').at(-1);
   assert.equal(lastDecision.data.outcome, 'cancelled');
   console.log('PASS actual AgentLoop: concurrent FIFO, queued cancellation, in-flight approval cancellation');
-  const replay = Session.create(agent.id, agent.session.snapshotEvents(), agent.session.header);
+  const replay = splitStore
+    ? Session.fromData(await ctx.sessionData.create(agent.session.header, { seed: agent.session.snapshotEvents() }), { mode: 'restore' })
+    : Session.create(agent.id, agent.session.snapshotEvents(), agent.session.header);
   assert.deepEqual(replay.snapshotEvents().slice(0, agent.session.seq), agent.session.snapshotEvents());
   console.log('PASS actual Session replay validator: tool and approval turns form a valid durable log');
 
@@ -100,6 +107,12 @@ try {
   });
   ctx.on('tools/pre-execute', async (execution, next) => execution.name === 'integration_fixture' ? { kind: 'ask', reason: 'fixture permission' } : next());
   answer = 'allowed-once';
+  const verifyTools = async () => {
+    const schemas = await bridgeToolSchemas(ctx, agent, AbortSignal.timeout(5000));
+    assert.ok(schemas.some(schema => schema.name === 'integration_fixture'));
+    assert.ok(schemas.every(schema => !('execute' in schema) && schema.name !== 'run_code'));
+  };
+  await verifyTools();
   const toolCall = id => turns.execute(agent, 'integration_fixture', signal => executeBridgeTool(ctx, agent, { callId: id, name: 'integration_fixture', arguments: {}, signal }, new Map()), AbortSignal.timeout(5000));
   assert.equal((await toolCall('fixture-allow')).isError, false);
   answer = 'rejected';
@@ -127,14 +140,15 @@ try {
           const code = format === 'function-body' ? spec.program : 'return ' + spec.program;
           const value = await new AsyncFunction(...spec.bindings.map(b => b.global), code)(...spec.bindings.map(b => b.functions));
           if (failAfterChild) throw new Error('program failed after child completed');
-          return { value, logs: [] };
-        } catch (error) { return { logs: [], error: { kind: 'exception', message: String(error) } }; }
+          return { value, logs: [], output: [] };
+        } catch (error) { return { logs: [], output: [], error: { kind: 'exception', message: String(error) } }; }
       },
       async release() {},
     };
     ctx.provide('workingDirectory', { ensure: async () => process.cwd() });
     ctx.provide('ptcRuntime', runtime);
-    executor = await ctx.plugin(await sdk('dsh-tool-executor-ptc'));
+    executor = await ctx.plugin(await backend('ptc'));
+    await verifyTools();
     const nested = new Map();
     const stop = ctx.on('tools/result', (execution, result) => {
       const pending = nested.get(String(execution.rootCallId));
@@ -161,7 +175,7 @@ try {
     stop();
     await agent.whenIdle();
     await executor.dispose();
-    executor = await ctx.plugin(await sdk('dsh-tool-executor-native'));
+    executor = await ctx.plugin(await backend('native'));
     console.log('PASS actual PTC executor: selected transport, function/script/REPL syntax, child result and denial');
   }
 
@@ -226,7 +240,7 @@ try {
   await Promise.all(sources.map((principal, i) => ctx.extend({ invocation: { peer: { principal } } }).uploadFixtureController.prompt(
     { ...prompt, requestId: 'scoped-upload-' + i }, new AbortController().signal)));
   assert.deepEqual(inbox.nextTurn.slice(1).map(message => message.source.principal), sources);
-  if (typeof ctx.tools.setExecutor === 'function') {
+  if (registry || typeof ctx.tools.setExecutor === 'function') {
     files.resolve = (_agent, id) => id === 'own-file' ? {type:'file',attachment:fileRef}
       : id === 'own-image' ? {type:'image',attachment:imageRef} : undefined;
     const staged = {...prompt,requestId:'staged-image',content:[

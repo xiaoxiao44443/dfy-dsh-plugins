@@ -57,7 +57,7 @@ export function configureSettings(ctx: Context, entryId: string, namespace: stri
   let active = true;
   ctx.effect(() => () => { active = false; }, `${entryId}: settings migration lifetime`);
   // Do not await the loader in apply: the loader is waiting for this plugin itself.
-  void (ctx.root.get('loader') as { await(): Promise<void> }).await().then(async () => { if (active) await importLegacySettings(ctx, entryId, namespace); })
+  void ctx.get('loader')?.await().then(async () => { if (active) await importLegacySettings(ctx, entryId, namespace); })
     .catch(error => ctx.logger.error(`DFY settings migration failed for ${entryId}`, error));
 }
 
