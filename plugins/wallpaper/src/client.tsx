@@ -100,9 +100,10 @@ body[${ACTIVE_ATTRIBUTE}][data-ds-dark-theme] {
   --dsh-wallpaper-surface-1: rgb(var(--dsh-wallpaper-surface-rgb) / var(--dsh-wallpaper-surface-alpha-1));
   --dsh-wallpaper-surface-2: rgb(var(--dsh-wallpaper-surface-rgb) / var(--dsh-wallpaper-surface-alpha-2));
   --dsh-wallpaper-surface-3: rgb(var(--dsh-wallpaper-surface-rgb) / var(--dsh-wallpaper-surface-alpha-3));
+  /* Resolve the original theme fills before applying transparency below body. */
+  --dsh-wallpaper-drawer-fill: var(--dsw-specific-sidebar-fill, rgb(var(--dsh-wallpaper-surface-rgb)));
+  --dsh-wallpaper-panel-fill: var(--dsw-alias-bg-layer-1, rgb(var(--dsh-wallpaper-surface-rgb)));
   --dsw-alias-bg-base: transparent;
-  --dsw-specific-sidebar-fill: transparent;
-  --dsw-alias-bg-layer-1: var(--dsh-wallpaper-surface-1);
   --dsw-alias-bg-layer-2: var(--dsh-wallpaper-surface-2);
   --dsw-alias-bg-layer-3: var(--dsh-wallpaper-surface-3);
   --dsw-alias-bg-module-platform: var(--dsh-wallpaper-surface-2);
@@ -117,6 +118,18 @@ body[${ACTIVE_ATTRIBUTE}][data-ds-dark-theme] {
 }
 body[${ACTIVE_ATTRIBUTE}][data-ds-dark-theme] {
   --dsh-wallpaper-surface-rgb: 18 22 32;
+}
+body[${ACTIVE_ATTRIBUTE}] > * {
+  --dsw-specific-sidebar-fill: transparent;
+  --dsw-alias-bg-layer-1: var(--dsh-wallpaper-surface-1);
+}
+/* Only floating panels need to cover the transcript. The drawer column
+   follows its mask throughout both the opening and closing animations. */
+body[${ACTIVE_ATTRIBUTE}] [data-sidebar-drawer] > [data-sidebar-mask] + * {
+  --dsw-specific-sidebar-fill: var(--dsh-wallpaper-drawer-fill);
+}
+body[${ACTIVE_ATTRIBUTE}] [data-session-panel='overlay'] {
+  --dsw-alias-bg-layer-1: var(--dsh-wallpaper-panel-fill);
 }
 [data-dsh-wallpaper-owner='${OWNER}'][data-dsh-wallpaper-layer] {
   display: none;
