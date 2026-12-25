@@ -27,7 +27,9 @@ Codex 伴生插件由 Codex 自己的插件市场安装和移除，DSH 不调用
 
 Harness 工具仍会按原名动态暴露，方便 Codex 使用准确的参数 Schema；`dsh_list_tools` / `dsh_call_tool` 是稳定的静态后备入口，用于会话切换或插件热加载后动态目录尚未刷新的情况。
 
-新会话由 DSH Host 通过正式的 `agents.create` 接口创建，并附加到对应 Workspace；不是模拟前端点击，也不依赖 Electron。
+DSH Host 调用 `agents.create` 创建新会话，然后将会话附加到对应工作区。这个过程无需打开 Electron。
+
+DSH 0.4 使用工作区默认环境的主目录。省略 `workspaceId` 和 `cwd` 时，新会话优先继承模板所属的工作区，未归入工作区的模板则沿用原会话目录。多个工作区共用目录时，可用 `workspaceId` 指定目标。同时提供 `cwd` 时，它必须指向该工作区的主目录。返回值中的 `workspace.path` 仍表示新会话使用的目录。
 
 DSH `0.1.5-alpha.1` 要求工具审批处于打开的 turn 内。直接工具调用现在通过 Agent
 队列进入一个由 DSH 管理的轮次，在 pre-step 执行原工具管线，保留审批、拒绝和取消；

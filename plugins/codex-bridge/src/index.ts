@@ -8,7 +8,6 @@ import { SessionId } from '@deepseek-ai/dsh-session';
 import { configureSettings, readLiveConfig, watchLiveConfig, type LiveConfig } from '@dfy-plugins/resource-core/settings';
 import type {} from '@deepseek-ai/dsh-skill';
 import type {} from '@deepseek-ai/dsh-tools';
-import { WorkspaceId } from '@deepseek-ai/dsh-workspace';
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver';
 import z from '@deepseek-ai/schemastery';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -33,6 +32,7 @@ import {
   type RunMode,
 } from './runs.js';
 import type { AssistantStreamFrame } from './streams.js';
+import { resolveSessionWorkspace } from './session-workspace.js';
 import { ToolTurns } from './tool-turns.js';
 import { bridgeToolSchemas, executeBridgeTool } from './tool-execution.js';
 
@@ -248,29 +248,11 @@ export function apply(ctx: Context, entryConfig: Config): void {
         throw new Error(`用于继承配置的 Harness 会话不存在或未运行：${templateId}`);
       }
 
-      const requestedWorkspaceId = optionalString(params.workspaceId);
-      const requestedCwd = optionalString(params.cwd);
-      let workspace = requestedWorkspaceId === undefined
-        ? undefined
-        : ctx.workspaceRegistry.get(WorkspaceId(requestedWorkspaceId));
-      if (requestedWorkspaceId !== undefined && workspace === undefined) {
-        throw new Error(`Harness 工作区不存在：${requestedWorkspaceId}`);
-      }
-      const requestedOrInheritedCwd = requestedCwd
-        ?? workspace?.path
-        ?? (template === undefined ? undefined : cwdOf(template));
-      if (requestedOrInheritedCwd === undefined) {
-        throw new Error('无法确定新会话的工作目录；请提供 cwd，或先打开一个 Harness 会话用于继承。');
-      }
-      if (workspace !== undefined && requestedCwd !== undefined) {
-        const requestedWorkspace = await ctx.workspaceRegistry.resolveByPath(requestedCwd);
-        if (requestedWorkspace?.id !== workspace.id) {
-          throw new Error(`cwd 与工作区路径不一致：${workspace.path}`);
-        }
-      }
-      workspace ??= await ctx.workspaceRegistry.resolveByPath(requestedOrInheritedCwd);
-      workspace ??= await ctx.workspaceRegistry.create(requestedOrInheritedCwd);
-      const cwd = workspace.path;
+      const { workspace, cwd } = await resolveSessionWorkspace(ctx.workspaceRegistry, {
+        workspaceId: optionalString(params.workspaceId),
+        cwd: optionalString(params.cwd),
+        template,
+      });
 
       const route = template && currentRoute(template);
       const provider = optionalString(params.provider) ?? route?.provider;
@@ -315,7 +297,7 @@ export function apply(ctx: Context, entryConfig: Config): void {
       touch(handle.agent);
       return {
         session: agentView(handle.agent, activity.get(String(handle.agent.id))),
-        workspace: { id: String(workspace.id), path: workspace.path, title: workspace.title },
+        workspace: { id: String(workspace.id), path: cwd, title: workspace.title },
         inheritedFrom: template === undefined ? undefined : String(template.id),
       };
     }
