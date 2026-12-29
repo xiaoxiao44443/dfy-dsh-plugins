@@ -32,6 +32,7 @@ import {
   type RunMode,
 } from './runs.js';
 import type { AssistantStreamFrame } from './streams.js';
+import { sessionLocation, sessionSkills } from './session-context.js';
 import { resolveSessionWorkspace } from './session-workspace.js';
 import { ToolTurns } from './tool-turns.js';
 import { bridgeToolSchemas, executeBridgeTool } from './tool-execution.js';
@@ -109,26 +110,22 @@ async function removeOwnedDiscovery(token: string): Promise<void> {
   }
 }
 
-function cwdOf(agent: Agent): string | undefined {
-  return agent.session.header.cwd;
-}
-
 /** A session's saved model selection takes precedence over its initial route. */
 function currentRoute(agent: Agent) {
   const live = agent as Agent & { model?: { current(): { provider: string; model: string } | undefined } };
   return live.model?.current() ?? agent.options;
 }
 
-function agentView(agent: Agent, activeAt: number | undefined): Record<string, unknown> {
+function agentView(ctx: Context, agent: Agent, activeAt: number | undefined): Record<string, unknown> {
   const route = currentRoute(agent);
   return {
     id: String(agent.id),
-    cwd: cwdOf(agent),
+    ...sessionLocation(ctx, agent),
     status: agent.status,
     provider: route.provider,
     model: route.model,
     maxTokens: agent.options.maxTokens,
-    agentPreset: agent.session.header.agentPreset,
+    agentPreset: ctx.agentPresets.composedPreset(agent.ctx) ?? agent.session.header.agentPreset,
     activeAt,
   };
 }
@@ -185,6 +182,15 @@ function submissionView(snapshot: ReturnType<RunTracker['snapshot']>, deduplicat
 
 export function apply(ctx: Context, entryConfig: Config): void {
   const activity = new Map<string, number>();
+  // DSH 0.4 waits for session owners to close their writers before deletion.
+  // Never dispose a session created by a different owner (e.g. the web UI).
+  const owned = new Map<string, { dispose(): Promise<void> }>();
+  const stops = ctx as Context & {
+    on(event: 'workspace/session-stop', handler: (request: { sessionIds: readonly string[] }) => Promise<void>): void;
+  };
+  stops.on('workspace/session-stop', async ({ sessionIds }) => {
+    await Promise.all(sessionIds.map(id => owned.get(id)?.dispose()));
+  });
   const nestedResults = new Map<string, { name: string; result?: unknown }>();
   const bridge: BridgeState = {};
   const runs = new RunTracker(() => ctx.agents.list());
@@ -211,6 +217,7 @@ export function apply(ctx: Context, entryConfig: Config): void {
     if (agent !== undefined) runs.onSessionEvent(agent, event);
   });
   ctx.on('agent/disposed', ({ agent }) => {
+    owned.delete(String(agent.id));
     activity.delete(String(agent.id));
     runs.onDisposed(agent);
   });
@@ -237,7 +244,7 @@ export function apply(ctx: Context, entryConfig: Config): void {
       : {};
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined;
     if (method === 'sessions.list') {
-      return { sessions: ctx.agents.list().map((agent) => agentView(agent, activity.get(String(agent.id)))) };
+      return { sessions: ctx.agents.list().map((agent) => agentView(ctx, agent, activity.get(String(agent.id)))) };
     }
     if (method === 'sessions.create') {
       const templateId = optionalString(params.templateSessionId);
@@ -288,6 +295,7 @@ export function apply(ctx: Context, entryConfig: Config): void {
         agentOptions: { provider, model, ...(maxTokens === undefined ? {} : { maxTokens }) },
         setup,
       });
+      owned.set(newSessionId, handle);
       try {
         await workspace.attachSession(newSessionId);
       } catch (error) {
@@ -296,7 +304,7 @@ export function apply(ctx: Context, entryConfig: Config): void {
       }
       touch(handle.agent);
       return {
-        session: agentView(handle.agent, activity.get(String(handle.agent.id))),
+        session: agentView(ctx, handle.agent, activity.get(String(handle.agent.id))),
         workspace: { id: String(workspace.id), path: cwd, title: workspace.title },
         inheritedFrom: template === undefined ? undefined : String(template.id),
       };
@@ -379,7 +387,6 @@ export function apply(ctx: Context, entryConfig: Config): void {
       const limit = optionalBoundedInteger(params.limit, 'limit', 1, 200, 100);
       return runs.readMessages(agent, cursor, limit);
     }
-    const options = { scope: agent, cwd: cwdOf(agent) };
     if (method === 'tools.list') return { tools: await bridgeToolSchemas(ctx, agent, AbortSignal.timeout(30_000)) };
     if (method === 'tools.call') {
       if (typeof params.name !== 'string' || params.name.length === 0) throw new Error('tools.call 缺少工具名');
@@ -389,15 +396,10 @@ export function apply(ctx: Context, entryConfig: Config): void {
         callId, name: toolName, arguments: params.arguments ?? {}, signal,
       }, nestedResults), AbortSignal.timeout(60 * 60_000));
     }
-    if (method === 'skills.list') {
-      const snapshot = await ctx.skills.snapshot(options);
-      return { skills: snapshot.skills, complete: snapshot.complete };
-    }
+    if (method === 'skills.list') return sessionSkills(ctx, agent);
     if (method === 'skills.get') {
       if (typeof params.name !== 'string' || params.name.length === 0) throw new Error('skills.get 缺少 Skill 名称');
-      const skill = await ctx.skills.get(params.name, options);
-      if (skill === undefined) throw new Error(`Harness Skill 不存在：${params.name}`);
-      return skill;
+      return sessionSkills(ctx, agent, params.name);
     }
     throw new Error(`不支持的桥接方法：${method}`);
   };

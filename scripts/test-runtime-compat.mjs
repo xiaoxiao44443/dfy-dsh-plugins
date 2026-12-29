@@ -211,7 +211,7 @@ try {
   const fileRef = { attachmentId: 'file-fixture', name: 'notes.txt', bytes: 1 };
   let binds = 0;
   const files = { resolve: (_agent, id) => id === 'own-file' ? fileRef : undefined, bindPrompt: () => ({ commit() { binds++; }, [Symbol.dispose]() {} }) };
-  const host = { agents: { get: () => receiver }, fileUploads: files,
+  const host = { effect: ctx.effect.bind(ctx), agents: { get: () => receiver }, fileUploads: files,
     llm: { listProviders: () => [{ id: 'fixture' }], resolveModelInfo: async () => ({ inputModalities: ['text'] }) },
     attachments: { admitPromptContent: async parts => parts.map(p => p.type === 'image' ? { type: 'image', attachment: imageRef } : p) },
   };

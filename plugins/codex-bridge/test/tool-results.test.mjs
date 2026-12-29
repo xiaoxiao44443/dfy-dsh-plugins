@@ -18,9 +18,9 @@ test('bridge preserves structured results across legacy and PTC child call ids',
   let cleanup;
   let childSpelling = 'code';
   const agent = { id: 'session-fixture', status: 'idle', inbox: { nextTurn: [], nextStep: [] },
-    options: { provider: 'initial', model: 'old' },
+    ctx: {}, options: { provider: 'initial', model: 'old' },
     model: { current: () => ({ provider: 'selected', model: 'new' }) },
-    session: { header: { createdAt: 1, cwd: root }, snapshotEvents: () => [...log], get seq() { return log.length; } },
+    session: { header: { createdAt: 1, cwd: root, agentPreset: 'original' }, snapshotEvents: () => [...log], get seq() { return log.length; } },
     whenIdle: () => idle,
     followup(message) {
       agent.status = 'running';
@@ -37,8 +37,21 @@ test('bridge preserves structured results across legacy and PTC child call ids',
     },
   };
   const expected = { value: { answer: 42 }, content: [{ type: 'image', attachment: { id: 'fixture-image' } }] };
+  const disposed = [];
   const ctx = {
-    agents: { list: () => [agent], withInitiator: (_agent, run) => run() },
+    workspaceRegistry: { get: id => ({ id, path: root, title: 'Fixture', async attachSession() {} }) },
+    agentPresets: { composedPreset: scope => scope === agent.ctx ? 'selected-preset' : undefined },
+    agents: {
+      list: () => [agent], withInitiator: (_agent, run) => run(),
+      async create({ sessionId }) {
+        const created = { ...agent, id: sessionId };
+        return { agent: created, async dispose() {
+          await setTimeout(1);
+          disposed.push(sessionId);
+          emit('agent/disposed', { agent: created });
+        } };
+      },
+    },
     on: (name, handler) => { const listeners = events.get(name) ?? []; listeners.push(handler); events.set(name, listeners); },
     tools: {
       schemas: () => [{ name: 'fixture_tool' }, { name: 'run_code', description: 'TypeScript program' }],
@@ -80,6 +93,18 @@ test('bridge preserves structured results across legacy and PTC child call ids',
   const [session] = (await listing.json()).result.sessions;
   assert.equal(session.provider, 'selected');
   assert.equal(session.model, 'new');
+  assert.equal(session.agentPreset, 'selected-preset');
+  assert.equal(session.cwd, root);
+  const creation = await fetch(`${endpoint.origin}/v1/rpc`, {
+    method: 'POST', headers: { authorization: `Bearer ${endpoint.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ method: 'sessions.create', params: { workspaceId: 'fixture' } }),
+  });
+  const created = (await creation.json()).result.session;
+  const stop = events.get('workspace/session-stop')[0];
+  await stop({ sessionIds: [agent.id, created.id] });
+  assert.deepEqual(disposed, [created.id]);
+  await stop({ sessionIds: [created.id] });
+  assert.deepEqual(disposed, [created.id]);
   for (const spelling of ['code', 'ptc', 'future-child-format']) {
     childSpelling = spelling;
     const response = await fetch(`${endpoint.origin}/v1/rpc`, {

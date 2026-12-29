@@ -65,6 +65,7 @@ export async function readArchivedIds(): Promise<string[]> {
 export interface ArchivedSession {
   id: string;
   title: string;
+  projectId?: string;
   projectTitle: string;
   projectPath: string | null;
   updatedAt: number | null;
@@ -233,6 +234,12 @@ function titleStateFromEvent(
     .map((block) => block.text)
     .join('\n');
   state.firstUserTitle = fallbackSessionTitle(text);
+}
+
+export function titleFromEvents(events: readonly SessionLogEvent[]): string | undefined {
+  const state: { durableTitle?: string; firstUserTitle?: string } = {};
+  for (const event of events) titleStateFromEvent(event, state);
+  return state.durableTitle ?? state.firstUserTitle;
 }
 
 function titleFromJsonLines(lines: Iterable<string>): string | undefined {

@@ -1,5 +1,5 @@
 /** Session-owned, sandboxed HTML visualizations for DeepSeek Harness. */
-import { persistedSessionArtifactDirectory, sessionArtifactDirectory } from '@dfy-plugins/resource-core/session-storage';
+import { localInputDirectory, persistedSessionArtifactDirectory, sessionArtifactDirectory } from '@dfy-plugins/resource-core/session-storage';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-fs';
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver';
@@ -96,7 +96,7 @@ async function readWorkspaceFile(
   requestedPath: string,
   limit: number,
 ): Promise<WorkspaceFile> {
-  const cwd = exec.agent?.session.header.cwd;
+  const cwd = await localInputDirectory(ctx.get?.('workingDirectory'), exec);
   const target = await ctx.fs.resolve(requestedPath, {
     ...(cwd === undefined ? {} : { cwd }),
     signal: exec.signal,

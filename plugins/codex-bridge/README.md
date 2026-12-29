@@ -14,7 +14,7 @@ Codex 伴生插件由 Codex 自己的插件市场安装和移除，DSH 不调用
 
 ## Codex 侧工具
 
-- `dsh_list_sessions`：列出当前运行中的 Harness 会话。
+- `dsh_list_sessions`：列出活动会话、当前工作目录和生效的 Agent 预设。选中远程执行主机时，`host` 标识该主机，`cwd` 为该主机上的目录。
 - `dsh_create_session`：创建新的 Harness 会话。默认继承最近活动会话的工作区、模型路由和 Agent 预设；也可显式覆盖 `cwd`、`workspaceId`、`provider`、`model`、`maxTokens` 与 `agentPreset`。
 - `dsh_send_message`：向现有会话发送消息并立即返回 `runId`。`queue` 创建独立的后续 turn，`steer` 在最近的 step 边界注入；建议始终提供 `clientRequestId`，使网络重试不会重复发送。
 - `dsh_get_run`：读取单次执行的状态、累计正文、游标后的文本/推理增量、工具调用与结果、结束原因和错误。
@@ -23,7 +23,7 @@ Codex 伴生插件由 Codex 自己的插件市场安装和移除，DSH 不调用
 - `dsh_read_messages`：按数值 session event cursor 分页读取公开的消息、工具调用/结果和 turn 边界，可用于最终 transcript 或断线后的补读。
 - `dsh_list_tools`：按会话读取实时 Harness 工具目录，不依赖当前 Codex 任务启动时缓存的动态 MCP 工具列表。
 - `dsh_call_tool`：通过指定 Harness 会话直接调用一个实时工具，继续使用 Harness 原有的权限审批和策略检查。
-- `dsh_list_skills` / `dsh_read_skill`：列出并读取所选会话的 Skills。
+- `dsh_list_skills` / `dsh_read_skill`：按所选会话的预设、当前工作目录和执行主机列出并读取允许模型调用的 Skills。
 
 Harness 工具仍会按原名动态暴露，方便 Codex 使用准确的参数 Schema；`dsh_list_tools` / `dsh_call_tool` 是稳定的静态后备入口，用于会话切换或插件热加载后动态目录尚未刷新的情况。
 

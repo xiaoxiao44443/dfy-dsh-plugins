@@ -11,6 +11,13 @@ has been removed and existing values are ignored.
 Plugin-generated images and visualizations remain beside their related
 response. Typography and artifact placement do not change conversation data.
 
+DSH 0.4 routes file and workspace actions through its native context menu,
+which carries the originating session and execution host. The appearance
+plugin leaves file actions to that menu even during a menu reload, so a
+remote file cannot be mistaken for a local path.
+
+On older desktops without native menus, the fallback uses the session's
+projected working directory when available, then its original directory.
 The desktop context menu exposes local `.html`, `.htm`, and `.xhtml` file links
 to both the built-in and default browser through their original `file:` URL.
 Clicking the file or selecting **打开文件** still invokes the official file

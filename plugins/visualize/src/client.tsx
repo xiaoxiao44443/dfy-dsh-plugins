@@ -135,6 +135,9 @@ function toolInput(block: ToolCallViewProps['block']): string | null {
 
 function currentTheme(): 'light' | 'dark' {
   const root = document.documentElement;
+  const scheme = root.style.colorScheme;
+  if (scheme === 'light' || scheme === 'dark') return scheme;
+  if (document.body.hasAttribute('data-ds-dark-theme')) return 'dark';
   const declared = root.dataset.theme ?? root.getAttribute('data-color-scheme');
   if (declared === 'dark' || root.classList.contains('dark')) return 'dark';
   if (declared === 'light' || root.classList.contains('light')) return 'light';
@@ -181,7 +184,8 @@ function VisualizationFrame({
   React.useEffect(() => {
     const root = document.documentElement;
     const observer = new MutationObserver(sendTheme);
-    observer.observe(root, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] });
+    observer.observe(root, { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'] });
+    observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     media.addEventListener('change', sendTheme);
     return () => {

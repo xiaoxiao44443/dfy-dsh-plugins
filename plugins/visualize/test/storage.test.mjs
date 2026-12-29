@@ -17,6 +17,7 @@ test('tool publishes HTML and assets beneath the current session directory', asy
   let skill;
   let route;
   const ctx = {
+    get: key => key === 'workingDirectory' ? { ensure: async () => join(root, 'moved') } : undefined,
     tools: { register(value) { tool = value; return () => {}; } },
     skills: { register(value) { skill = value; return () => {}; } },
     sessionPersistence: {
@@ -24,7 +25,10 @@ test('tool publishes HTML and assets beneath the current session directory', asy
       async list() { return []; },
     },
     fs: {
-      async resolve(path) { return { path, displayPath: path }; },
+      async resolve(path, { cwd }) {
+        assert.equal(cwd, join(root, 'moved'));
+        return { path, displayPath: path };
+      },
       async stat(target) {
         const data = files.get(target.displayPath);
         return data === undefined ? undefined : { type: 'file', size: data.byteLength, version: 'v1' };

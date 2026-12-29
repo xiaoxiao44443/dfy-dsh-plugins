@@ -5,6 +5,10 @@ import { codeModeToolArguments, publicToolSchemas } from './logic.js';
 
 interface Schema { name: string; description?: string; parameters?: unknown }
 interface ToolSet { dispose(): void }
+interface LegacyTools {
+  schemas(agent: Agent): Schema[];
+  execute(input: { callId: string; name: string; arguments: unknown; agent: Agent; signal: AbortSignal }): Promise<unknown>;
+}
 interface BatchTools {
   execute(input: { agent: Agent; signal: AbortSignal; toolSet?: ToolSet; calls: {
     type: 'tool-call'; id: string; name: string; arguments: string;
@@ -15,10 +19,15 @@ interface ExecutorTools extends BatchTools {
   resolve(input: { agent: Agent; modelSelection: unknown; signal: AbortSignal }): Promise<ToolSet>;
   schemas(agent: Agent, toolSet?: ToolSet): Schema[];
 }
+interface ToolRoot {
+  get?(name: string, agent: Agent): Schema | undefined;
+  bindings?(agent: Agent): readonly Schema[];
+}
 interface RegistryTools extends BatchTools {
   setRoot: unknown;
-  getAll(agent: Agent): readonly Schema[];
-  selectRoot?(agent: Agent): { bindings?(agent: Agent): readonly Schema[] };
+  getAll(agent: Agent): readonly (Schema & { origin?: Schema })[];
+  selectRoot?(agent: Agent): ToolRoot;
+  selectBaseRoot?(agent: Agent): ToolRoot;
 }
 type ModernAgent = Agent & { model: { current(): unknown }; ctx: { get(name: string): unknown } };
 type NestedResults = Map<string, { name: string; result?: unknown }>;
@@ -41,8 +50,16 @@ function registryView(ctx: Context, agent: Agent) {
   const tools = ctx.tools as unknown as RegistryTools;
   if (typeof tools.setRoot !== 'function') return;
   const callable = tools.getAll(agent);
-  const bindings = callable.some(tool => tool.name === 'run_code')
-    ? tools.selectRoot?.(agent).bindings?.(agent) : undefined;
+  const program = callable.find(tool => tool.name === 'run_code');
+  let bindings = program && tools.selectRoot?.(agent).bindings?.(agent);
+  // In 0.4 the execution host can wrap the selected PTC root. Only expose
+  // bindings of the actual program entry. Execution still uses ctx.tools.
+  if (program && bindings === undefined) {
+    const base = tools.selectBaseRoot?.(agent);
+    if (base && base.get?.('run_code', agent) === (program.origin ?? program)) {
+      bindings = base.bindings?.(agent);
+    }
+  }
   const schemas = publicToolSchemas([...callable, ...(bindings ?? [])])
     .map(({ name, description, parameters }) => ({ name, description, parameters }));
   return { tools, callable, schemas };
@@ -54,7 +71,7 @@ export async function bridgeToolSchemas(ctx: Context, agent: Agent, signal: Abor
   const registry = registryView(ctx, agent);
   if (registry) return registry.schemas;
   const tools = executorTools(ctx);
-  if (!tools) return publicToolSchemas(ctx.tools.schemas(agent));
+  if (!tools) return publicToolSchemas((ctx.tools as unknown as LegacyTools).schemas(agent));
   const toolSet = await tools.resolve({ agent, modelSelection: (agent as ModernAgent).model.current(), signal });
   try { return publicToolSchemas(tools.schemas(agent, toolSet)); }
   finally { toolSet.dispose(); }
@@ -69,7 +86,8 @@ export async function executeBridgeTool(ctx: Context, agent: Agent, request: {
   const modelSelection = tools ? (agent as ModernAgent).model.current() : undefined;
   const toolSet = tools ? await tools.resolve({ agent, modelSelection, signal: request.signal }) : undefined;
   try {
-    const schemas = registry?.schemas ?? (tools ? tools.schemas(agent, toolSet) : ctx.tools.schemas(agent));
+    const legacy = ctx.tools as unknown as LegacyTools;
+    const schemas = registry?.schemas ?? (tools ? tools.schemas(agent, toolSet) : legacy.schemas(agent));
     if (request.name === 'run_code' || !schemas.some(schema => schema.name === request.name)) {
       throw new Error(`Harness 工具不存在或当前会话不可用：${request.name}`);
     }
@@ -100,8 +118,8 @@ export async function executeBridgeTool(ctx: Context, agent: Agent, request: {
         for (const context of batch.additionalContexts) agent.inject(context);
         return bridgeResult(root.result, pending.result);
       }
-      const result = await ctx.agents.withInitiator(agent, () => ctx.tools.execute({
-        callId: request.callId as Parameters<typeof ctx.tools.execute>[0]['callId'],
+      const result = await ctx.agents.withInitiator(agent, () => legacy.execute({
+        callId: request.callId,
         name, arguments: args, agent, signal: request.signal,
       }));
       return bridgeResult(result, pending.result);

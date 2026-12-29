@@ -51,7 +51,7 @@ class FileButton {
   click() { this.clicks += 1; }
 }
 
-function fileMenu(path, { cwd, artifacts = [], visualizationContainer = false, recognized = true, nativeMenus = false, ...buttonOptions } = {}) {
+function fileMenu(path, { cwd, workingDirectory, workspaces, artifacts = [], visualizationContainer = false, recognized = true, nativeMenus = false, ...buttonOptions } = {}) {
   const body = {
     parentElement: null,
     matches: () => false,
@@ -79,8 +79,8 @@ function fileMenu(path, { cwd, artifacts = [], visualizationContainer = false, r
   });
   const contributions = [];
   const ctx = {
-    get: (name) => name === 'contextMenus' && nativeMenus ? {} : name === 'sessions' ? {
-      list: { getSnapshot: () => ({ current: 'session', byId: { session: { cwd } } }) },
+    get: (name) => name === 'contextMenus' && nativeMenus ? {} : name === 'workspaces' ? workspaces : name === 'sessions' ? {
+      list: { getSnapshot: () => ({ current: 'session', byId: { session: { cwd, projectionValues: { workingDirectory } } } }) },
     } : undefined,
     desktopContextMenu: { register: (contribution) => {
       contributions.push(contribution);
@@ -102,6 +102,42 @@ test('official menus own file actions when available', () => {
   const { contributions, context } = fileMenu('E:\\workspace\\page.html', { nativeMenus: true, recognized: false });
   assert.ok(contributions.length > 0);
   for (const entry of contributions) assert.equal(entry.when(context), false);
+  assert.equal(contributions.find(entry => entry.linkURL).linkURL(context), '');
+});
+
+test('environment-aware clients never guess local paths from DOM labels while official menus reload', async () => {
+  for (const path of ['/remote/page.html', 'C:\\work\\page.html', 'page.html']) {
+    const workspaces = { environments: {} };
+    const { open, context, contributions, button } = fileMenu(path, {
+      workspaces, cwd: 'C:\\work', recognized: false,
+      artifacts: [{ source: path, url: 'http://127.0.0.1:57841/page.html' }],
+    });
+    for (const entry of contributions) assert.equal(entry.when(context), false);
+    assert.equal(open.linkURL(context), '');
+    for (const entry of contributions) await entry.onSelect(context);
+    assert.equal(button.clicks, 0);
+  }
+});
+
+test('a pending legacy action stops when the environment service comes online', async () => {
+  const workspaces = {};
+  const { open, context, button, contributions } = fileMenu('C:\\work\\page.html', { workspaces });
+  assert.equal(open.linkURL(context), 'file:///C:/work/page.html');
+  workspaces.environments = {};
+  for (const entry of contributions) await entry.onSelect(context);
+  assert.equal(button.clicks, 0);
+  assert.equal(open.linkURL(context), '');
+});
+
+test('legacy file paths prefer the current session directory over its original cwd', () => {
+  const cwd = 'C:\\old';
+  const path = './web/page.html';
+  const projected = fileMenu(path, { cwd, workingDirectory: 'D:\\current' });
+  assert.equal(projected.open.linkURL(projected.context), 'file:///D:/current/web/page.html');
+  const fallback = fileMenu(path, { cwd, workingDirectory: null });
+  assert.equal(fallback.open.linkURL(fallback.context), 'file:///C:/old/web/page.html');
+  const uri = fileMenu('https://example.com/page.html', { cwd });
+  assert.equal(uri.contributions.find(entry => entry.id === 'appearance.reveal-file').when(uri.context), false);
 });
 
 test('ordinary HTML file links expose the original local file URL for browser menus', () => {

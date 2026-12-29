@@ -58,13 +58,14 @@ interface DesktopContextMenuService {
 interface SessionsService {
   list: {
     getSnapshot(): {
-      current: string | undefined;
-      byId: Record<string, { cwd?: string } | undefined>;
+      current?: string;
+      byId: Record<string, { cwd?: string; projectionValues?: { workingDirectory?: unknown } } | undefined>;
     };
   };
 }
 
 interface WorkspacesService {
+  environments?: unknown;
   list: {
     getSnapshot(): {
       items: readonly { title: string; path: string }[];
@@ -103,8 +104,9 @@ function resolveWorkspacePath(cwd: string | undefined, path: string): string {
   if (/^(?:[a-z]:[\\/]|\\\\|\/)/iu.test(path)) return path;
   if (cwd === undefined || cwd.length === 0) return path;
   const base = cwd.replace(/[\\/]+$/u, '');
-  const relative = path.replace(/^[\\/]+/u, '');
-  return `${base}/${relative}`;
+  const separator = !cwd.startsWith('/') && cwd.includes('\\') ? '\\' : '/';
+  const relative = path.replace(/^(?:\.?[/\\])+/u, '');
+  return `${base}${separator}${relative}`;
 }
 
 function filePathFromLabel(label: string): string {
@@ -197,10 +199,15 @@ function isAbsoluteHostPath(path: string): boolean {
 
 function resolvedFilePath(ctx: ClientCtx, target: Element): string {
   const path = filePathForButton(fileLinkButton(target));
-  if (path.length === 0) return '';
+  if (path.length === 0 || path.includes('\0')) return '';
+  // Never turn a URI into a path passed to a desktop shell action.
+  if (/^[a-z][a-z\d+.-]*:/iu.test(path) && !/^[a-z]:[\\/]/iu.test(path)) return '';
   const sessions = ctx.get?.('sessions') as SessionsService | undefined;
   const snapshot = sessions?.list.getSnapshot();
-  const cwd = snapshot?.current === undefined ? undefined : snapshot.byId[snapshot.current]?.cwd;
+  const row = snapshot?.current !== undefined && Object.hasOwn(snapshot.byId, snapshot.current)
+    ? snapshot.byId[snapshot.current] : undefined;
+  const projected = row?.projectionValues?.workingDirectory;
+  const cwd = typeof projected === 'string' ? projected : row?.cwd;
   const resolved = resolveWorkspacePath(cwd, path);
   return isAbsoluteHostPath(resolved) ? resolved : '';
 }
@@ -218,13 +225,6 @@ function localHtmlFileURL(path: string): string {
   } catch {
     return '';
   }
-}
-
-function localHtmlLinkForFile(ctx: ClientCtx, target: Element): string {
-  const path = filePathForButton(fileLinkButton(target));
-  // A URI must not become a path below the current session's working directory.
-  if (/^[a-z][a-z\d+.-]*:/iu.test(path) && !/^[a-z]:[\\/]/iu.test(path)) return '';
-  return localHtmlFileURL(resolvedFilePath(ctx, target));
 }
 
 function workspacePathForTarget(ctx: ClientCtx, target: Element): string {
@@ -272,20 +272,23 @@ function installFileLinkContextMenu(ctx: ClientCtx): () => void {
   const service = ctx.desktopContextMenu
     ?? ctx.get?.('desktopContextMenu') as DesktopContextMenuService | undefined;
   if (service === undefined || typeof service.register !== 'function') return () => {};
-  // Modern DSH captures file/workspace targets and owns these actions.
-  // Check at gesture time as the official service may be hot-loaded later.
-  const legacyMenu = () => ctx.get?.('contextMenus') === undefined;
+  // Only the official menu captures the originating sessionId and hostId.
+  // A 0.4 environment may refer to another host even when the DOM label looks
+  // local. Never recreate its target from text while that menu is reloading.
+  const legacyMenu = () => ctx.get?.('contextMenus') === undefined
+    && (ctx.get?.('workspaces') as WorkspacesService | undefined)?.environments === undefined;
   const disposers = [service.register({
     id: 'appearance.open-file',
     label: '打开文件',
-    linkURL: (context) => visualizationLinkForFile(fileLinkButton(context.target))
-      || localHtmlLinkForFile(ctx, context.target),
+    linkURL: (context) => legacyMenu()
+      ? visualizationLinkForFile(fileLinkButton(context.target)) || localHtmlFileURL(resolvedFilePath(ctx, context.target))
+      : '',
     icon: 'external-link',
     group: 'appearance-file-links',
     order: 0,
     when: (context) => legacyMenu() && fileLinkButton(context.target) !== null,
     enabled: (context) => fileLinkButton(context.target)?.disabled !== true,
-    onSelect: (context) => { fileLinkButton(context.target)?.click(); },
+    onSelect: (context) => { if (legacyMenu()) fileLinkButton(context.target)?.click(); },
   }), service.register({
     id: 'appearance.reveal-file',
     label: revealFileLabel(),
@@ -294,7 +297,11 @@ function installFileLinkContextMenu(ctx: ClientCtx): () => void {
     order: 10,
     when: (context) => legacyMenu() && resolvedFilePath(ctx, context.target).length > 0,
     enabled: (context) => fileLinkButton(context.target)?.disabled !== true,
-    onSelect: async (context) => { await revealFile(resolvedFilePath(ctx, context.target)); },
+    onSelect: async (context) => {
+      if (!legacyMenu()) return;
+      const path = resolvedFilePath(ctx, context.target);
+      if (path.length > 0) await revealFile(path);
+    },
   }), service.register({
     id: 'appearance.open-workspace-folder',
     label: '打开文件夹',
@@ -304,6 +311,7 @@ function installFileLinkContextMenu(ctx: ClientCtx): () => void {
     when: (context) => legacyMenu() && workspacePathForTarget(ctx, context.target).length > 0,
     enabled: (context) => workspacePathForTarget(ctx, context.target).length > 0,
     onSelect: async (context) => {
+      if (!legacyMenu()) return;
       const path = workspacePathForTarget(ctx, context.target);
       if (path.length > 0) await openWorkspaceFolder(ctx, path);
     },

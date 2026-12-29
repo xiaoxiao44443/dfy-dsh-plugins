@@ -28,12 +28,14 @@ export const inject = ['slots'];
 interface SessionRow {
   id: string;
   title: string;
+  projectId?: string;
   projectTitle: string;
   projectPath: string | null;
   updatedAt: number | null;
 }
 
 interface ListResponse {
+  deletesRelated?: boolean;
   sessions: SessionRow[];
 }
 
@@ -108,7 +110,7 @@ function formatTime(ms: number | null): string {
 function groupSessions(sessions: SessionRow[]): SessionGroup[] {
   const groups = new Map<string, SessionGroup>();
   for (const session of sessions) {
-    const key = session.projectPath ?? `title:${session.projectTitle}`;
+    const key = session.projectId ?? session.projectPath ?? `title:${session.projectTitle}`;
     let group = groups.get(key);
     if (group === undefined) {
       group = { key, title: session.projectTitle, path: session.projectPath, sessions: [] };
@@ -149,6 +151,7 @@ function TrashIcon(): React.ReactElement {
 
 function ArchivesSection({ close: _close }: { close: () => void }): React.ReactElement {
   const [sessions, setSessions] = React.useState<SessionRow[] | null>(null);
+  const [deletesRelated, setDeletesRelated] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState<{ id: string; action: 'restore' | 'delete' } | null>(null);
   const [deletingAll, setDeletingAll] = React.useState(false);
@@ -156,14 +159,14 @@ function ArchivesSection({ close: _close }: { close: () => void }): React.ReactE
   const cancelDeleteRef = React.useRef<HTMLButtonElement>(null);
   const operationBusy = busy !== null || deletingAll;
 
-  const refresh = React.useCallback(() => {
-    setError(null);
-    fetch('/api/dsh-archive-manager/list')
+  const refresh = React.useCallback((clearError = true) => {
+    if (clearError) setError(null);
+    return fetch('/api/dsh-archive-manager/list')
       .then((r) => {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json() as Promise<ListResponse>;
       })
-      .then((d) => setSessions(d.sessions))
+      .then((d) => { setDeletesRelated(!!d.deletesRelated); setSessions(d.sessions); })
       .catch((e: unknown) => {
         setSessions([]);
         setError(String(e));
@@ -204,9 +207,13 @@ function ArchivesSection({ close: _close }: { close: () => void }): React.ReactE
         return data;
       })
       .then(() => {
+        if (action === 'delete' && deletesRelated) return refresh();
         setSessions((current) => current?.filter((session) => session.id !== row.id) ?? []);
       })
-      .catch((e: unknown) => setError(String(e)))
+      .catch((e: unknown) => {
+        setError(String(e));
+        if (action === 'delete' && deletesRelated) return refresh(false);
+      })
       .finally(() => setBusy(null));
   };
 
@@ -228,8 +235,8 @@ function ArchivesSection({ close: _close }: { close: () => void }): React.ReactE
         const data = (await r.json()) as { ok: boolean; error?: string };
         if (!r.ok || !data.ok) throw new Error(data.error ?? `HTTP ${r.status}`);
       })
-      .then(() => setSessions([]))
-      .catch((e: unknown) => setError(String(e)))
+      .then(() => refresh())
+      .catch((e: unknown) => { setError(String(e)); return refresh(false); })
       .finally(() => setDeletingAll(false));
   };
 
@@ -379,6 +386,7 @@ function ArchivesSection({ close: _close }: { close: () => void }): React.ReactE
                   deleteTarget === 'all'
                     ? '全部归档对话都将从本机彻底移除，删除后无法恢复。'
                     : '删除后无法恢复，对话记录将从本机彻底移除。',
+                  deletesRelated && '关联的侧对话和子智能体会话也将一并删除。',
                 ),
               ),
             ),

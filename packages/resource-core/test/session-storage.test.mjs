@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve, join } from 'node:path';
 import test from 'node:test';
-import { persistedSessionArtifactDirectory, sessionArtifactDirectory } from '../lib/session-storage.js';
+import { localInputDirectory, persistedSessionArtifactDirectory, sessionArtifactDirectory } from '../lib/session-storage.js';
 
 const header = { id: 'session-fixture', cwd: resolve('workspace') };
 const directory = resolve('sessions', header.id);
@@ -39,4 +39,25 @@ test('list snapshots, cancellation and backends without disk locations are handl
   const controller = new AbortController();
   controller.abort(new Error('cancelled'));
   await assert.rejects(persistedSessionArtifactDirectory(backend, header.id, controller.signal), /cancelled/);
+});
+
+test('local tool inputs follow the current checkout and preserve access failures', async () => {
+  const agent = { session: { header } };
+  const exec = { agent, signal };
+  const service = { ensure: async (owner, abort) => {
+    assert.equal(owner, agent);
+    assert.equal(abort, signal);
+    return '/current';
+  } };
+  assert.equal(await localInputDirectory(service, exec), '/current');
+  assert.equal(await localInputDirectory(undefined, exec), header.cwd);
+  assert.equal(await localInputDirectory(service, { signal }), undefined);
+  await assert.rejects(localInputDirectory({ ensure() { throw Error('denied'); } }, exec), /denied/);
+  await assert.rejects(localInputDirectory(service, { ...exec, host: { id: 'remote' } }), /远程/);
+  await assert.rejects(localInputDirectory({ host: () => ({ id: 'remote' }) }, exec), /远程/);
+});
+
+test('0.4 reads the stored artifact location without relying on the private JSONL locator', async () => {
+  const backend = { async stat() { return { header, location: { kind: 'jsonl', path: join(directory, 'session.v4.jsonl') } }; } };
+  assert.equal(await persistedSessionArtifactDirectory(backend, header.id, signal), directory);
 });

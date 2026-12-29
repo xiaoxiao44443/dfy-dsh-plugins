@@ -67,7 +67,7 @@ test('appearance registers durable settings, a sidebar page, and artifact placem
   assert.match(client, /ctx\.inject\(\['desktopContextMenu'\]/);
   assert.match(client, /id: 'appearance\.open-file'/);
   assert.match(client, /label: '打开文件'/);
-  assert.match(client, /linkURL: \(context\) => visualizationLinkForFile/);
+  assert.match(client, /linkURL: \(context\) => legacyMenu\(\)\s*\? visualizationLinkForFile/);
   assert.match(client, /id: 'appearance\.reveal-file'/);
   assert.match(client, /在访达中显示/);
   assert.match(client, /在资源管理器中显示/);

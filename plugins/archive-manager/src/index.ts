@@ -1,5 +1,5 @@
 /**
- * dsh-archive-manager Host 半区：通过 webServer 提供三个 HTTP 接口，
+ * dsh-archive-manager Host 半区：通过 webServer 提供四个 HTTP 接口，
  * 供浏览器端设置页（./client）同源调用。
  *
  * GET  /api/dsh-archive-manager/list   -> { sessions: [{ id, title, projectTitle, projectPath, updatedAt }] }
@@ -10,12 +10,8 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver';
-import {
-  deleteAllArchivedSessions,
-  deleteArchivedSession,
-  isValidSessionId,
-  listArchivedSessions,
-} from './logic.js';
+import { isValidSessionId } from './logic.js';
+import { listArchives, removeArchives, type ArchiveHost } from './host.js';
 
 export const name = 'archive-manager';
 
@@ -23,12 +19,8 @@ export const name = 'archive-manager';
 export const inject = ['webServer', 'workspaceRegistry'];
 
 /** Use the public registry operation so persistence and live lists update together. */
-async function unarchiveSession(ctx: Context, id: string): Promise<boolean> {
+async function unarchiveSession(registry: ArchiveHost['workspaceRegistry'], id: string): Promise<boolean> {
   if (!isValidSessionId(id)) throw new Error(`invalid session id: ${JSON.stringify(id)}`);
-  const registry = (ctx as Context & { workspaceRegistry: {
-    archivedSessionIds: readonly string[];
-    unarchiveSession(id: string): Promise<void>;
-  } }).workspaceRegistry;
   if (!registry.archivedSessionIds.includes(id)) return false;
   await registry.unarchiveSession(id);
   return true;
@@ -66,13 +58,20 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 export function apply(ctx: Context): void {
+  const registry = (ctx as unknown as ArchiveHost).workspaceRegistry;
+  const host: ArchiveHost = {
+    workspaceRegistry: registry,
+    get sessions() { return ctx.get('sessions') as ArchiveHost['sessions']; },
+    get sessionQuery() { return ctx.get('sessionQuery') as ArchiveHost['sessionQuery']; },
+    get sessionProjections() { return ctx.get('sessionProjections') as ArchiveHost['sessionProjections']; },
+  };
   const listRoute: WebRoute = {
     kind: 'exact',
     path: '/api/dsh-archive-manager/list',
     async handler(req, res) {
       if (req.method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });
       try {
-        sendJson(res, 200, { sessions: await listArchivedSessions() });
+        sendJson(res, 200, { sessions: await listArchives(host), deletesRelated: !!registry.deleteSession });
       } catch (error) {
         sendJson(res, 500, { error: String(error) });
       }
@@ -87,15 +86,11 @@ export function apply(ctx: Context): void {
       try {
         const body = (await readJsonBody(req)) as { id?: unknown };
         const id = typeof body?.id === 'string' ? body.id : '';
-        const deleted = await deleteArchivedSession(id);
+        const deleted = await removeArchives(registry, id);
         if (deleted === 0) {
           sendJson(res, 404, { ok: false, error: '会话不存在或未归档' });
           return;
         }
-        // 不要在删除后移除归档标记：当前 Host 仍可能在工作区与会话投影中
-        // 持有该 id。此时取消归档会把一条磁盘记录已删除的“幽灵会话”重新
-        // 暴露到对话列表，点击必然加载失败。保留归档标记可在本进程内持续
-        // 隐藏它；归档管理按磁盘存在性过滤，所以删除后也不会再显示。
         sendJson(res, 200, { ok: true, deleted });
       } catch (error) {
         sendJson(res, 500, { ok: false, error: String(error) });
@@ -111,7 +106,7 @@ export function apply(ctx: Context): void {
       try {
         const body = (await readJsonBody(req)) as { id?: unknown };
         const id = typeof body?.id === 'string' ? body.id : '';
-        const restored = await unarchiveSession(ctx, id);
+        const restored = await unarchiveSession(registry, id);
         if (!restored) {
           sendJson(res, 404, { ok: false, error: '会话不存在或未归档' });
           return;
@@ -129,7 +124,7 @@ export function apply(ctx: Context): void {
     async handler(req, res) {
       if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
       try {
-        const deleted = await deleteAllArchivedSessions();
+        const deleted = await removeArchives(registry);
         sendJson(res, 200, { ok: true, deleted });
       } catch (error) {
         sendJson(res, 500, { ok: false, error: String(error) });
@@ -137,8 +132,14 @@ export function apply(ctx: Context): void {
     },
   };
 
-  ctx.effect(() => ctx.webServer.register(listRoute), 'archive-manager: listRoute');
-  ctx.effect(() => ctx.webServer.register(unarchiveRoute), 'archive-manager: unarchiveRoute');
-  ctx.effect(() => ctx.webServer.register(deleteRoute), 'archive-manager: deleteRoute');
-  ctx.effect(() => ctx.webServer.register(deleteAllRoute), 'archive-manager: deleteAllRoute');
+  for (const route of [listRoute, unarchiveRoute, deleteRoute, deleteAllRoute]) {
+    ctx.effect(() => ctx.webServer.register({
+      ...route,
+      handler(req, res, peer?: { principal: { kind: string } }) {
+        // Older web servers do not pass a peer. A scoped guest cannot manage global archives.
+        if (peer && peer.principal.kind !== 'owner') return sendJson(res, 403, { error: '仅所有者可以管理归档对话' });
+        return route.handler(req, res);
+      },
+    }), 'archive-manager: ' + route.path);
+  }
 }

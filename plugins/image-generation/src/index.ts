@@ -1,5 +1,5 @@
 /** Dedicated OpenAI-compatible image generation/editing route for DeepSeek Harness. */
-import { persistedSessionArtifactDirectory, sessionArtifactDirectory } from '@dfy-plugins/resource-core/session-storage';
+import { localInputDirectory, persistedSessionArtifactDirectory, sessionArtifactDirectory } from '@dfy-plugins/resource-core/session-storage';
 import type { Context } from '@deepseek-ai/cordis';
 import { credentialRef } from '@deepseek-ai/dsh-credentials';
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment';
@@ -142,7 +142,7 @@ function escapeXmlAttribute(value: string): string {
 }
 
 async function readWorkspaceImage(ctx: Context, exec: ToolRunContext, requestedPath: string): Promise<InputImage> {
-  const cwd = exec.agent?.session.header.cwd;
+  const cwd = await localInputDirectory(ctx.get?.('workingDirectory'), exec);
   const target = await ctx.fs.resolve(requestedPath, {
     ...(cwd === undefined ? {} : { cwd }),
     signal: exec.signal,
